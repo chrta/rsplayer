@@ -273,12 +273,14 @@ impl<'a> BitReader<'a> {
         if self.remaining() < n * 8 {
             return Err(LatmError::Incomplete);
         }
-        if self.pos.is_multiple_of(8) {
-            let start = self.pos / 8;
-            self.pos += n * 8;
+        let (start, shift) = (self.pos / 8, self.pos % 8);
+        self.pos += n * 8;
+        if shift == 0 {
             return Ok(self.data[start..start + n].to_vec());
         }
-        (0..n).map(|_| self.bits_u8(8)).collect()
+        // Not byte aligned: each byte is made of two neighbouring ones.
+        let bytes = &self.data[start..=start + n];
+        Ok(bytes.windows(2).map(|w| (w[0] << shift) | (w[1] >> (8 - shift))).collect())
     }
 
     const fn skip(&mut self, n: usize) -> Result<(), LatmError> {
@@ -444,5 +446,24 @@ mod tests {
         assert_eq!(parser.parse(&first[..first.len() / 2]), Err(LatmError::Incomplete));
         assert!(parser.config.is_none());
         assert!(parser.parse(first).is_ok());
+    }
+
+    /// The byte copy must match reading bit by bit, at every bit offset.
+    #[test]
+    fn bytes_match_bitwise_reads_at_every_offset() {
+        let data: Vec<u8> = (0..64u32).map(|i| (i * 37 + 11).to_le_bytes()[0]).collect();
+        for pos in 0..=data.len() * 8 {
+            for n in 0..=66 {
+                let mut fast = BitReader { data: &data, pos };
+                let mut slow = BitReader { data: &data, pos };
+                let expected: Result<Vec<u8>, _> = if slow.remaining() < n * 8 {
+                    Err(LatmError::Incomplete)
+                } else {
+                    (0..n).map(|_| slow.bits_u8(8)).collect()
+                };
+                assert_eq!(fast.bytes(n), expected, "pos {pos} n {n}");
+                assert_eq!(fast.pos, slow.pos, "pos {pos} n {n}");
+            }
+        }
     }
 }
