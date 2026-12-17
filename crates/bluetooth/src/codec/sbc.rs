@@ -38,14 +38,14 @@ impl A2dpCodec for Sbc {
 
 pub struct SbcDecoder {
     inner: nanoaudio_sbc::SbcDecoder,
-    scratch: Vec<i16>,
+    scratch: Vec<f32>,
 }
 
 impl Default for SbcDecoder {
     fn default() -> Self {
         Self {
             inner: nanoaudio_sbc::SbcDecoder::new(),
-            scratch: vec![0; SBC_MAXIMUM_FRAME_SAMPLES * MAX_FRAMES_PER_PACKET],
+            scratch: vec![0.0; SBC_MAXIMUM_FRAME_SAMPLES * MAX_FRAMES_PER_PACKET],
         }
     }
 }
@@ -74,9 +74,9 @@ impl SbcDecoder {
             .parameters()
             .is_some_and(|p| matches!(p.channel_mode, SbcChannelMode::Mono));
         if mono {
-            out.extend(pcm.iter().flat_map(|&s| [super::i16_to_f32(s); 2]));
+            out.extend(pcm.iter().flat_map(|&s| [s; 2]));
         } else {
-            out.extend(pcm.iter().map(|&s| super::i16_to_f32(s)));
+            out.extend_from_slice(pcm);
         }
         if progress.consumed < data.len() {
             return Err(DecodeError::Bad(format!(

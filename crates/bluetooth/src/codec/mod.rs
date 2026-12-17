@@ -168,11 +168,6 @@ pub trait PacketDecoder: Send {
     fn decode(&mut self, payload: &[u8], out: &mut Vec<f32>) -> Result<(), DecodeError>;
 }
 
-/// A 16-bit sample as float in -1.0..1.0.
-fn i16_to_f32(sample: i16) -> f32 {
-    f32::from(sample) / 32768.0
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
     /// A fragment was buffered. Its output comes with a later packet.
