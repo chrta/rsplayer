@@ -332,6 +332,23 @@ pub fn PlayerPage() -> Element {
 
 // ─── VU Meter Canvas ─────────────────────────────────────────────────────────
 
+/// About 30 frames a second on all common screens (60, 90, 120 and 144 Hz):
+/// the glow effects are expensive to draw on phones.
+const MIN_FRAME_MS: f64 = 30.0;
+const COME_TO_REST_MS: f64 = 2000.0;
+
+/// Waits until the browser is about to repaint, and returns the time in ms.
+/// Never returns while the page is hidden.
+async fn animation_frame() -> f64 {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(window) = web_sys::window() {
+            let _ = window.request_animation_frame(&resolve);
+        }
+    });
+    let time = wasm_bindgen_futures::JsFuture::from(promise).await;
+    time.ok().and_then(|t| t.as_f64()).unwrap_or_default()
+}
+
 #[component]
 fn VUMeterCanvas(class: &'static str) -> Element {
     let state = use_context::<AppState>();
@@ -350,11 +367,29 @@ fn VUMeterCanvas(class: &'static str) -> Element {
         }
     });
 
-    use_effect(move || {
-        let l = *vu_left.read();
-        let r = *vu_right.read();
-        if let Some(ref mut m) = *meter.write() {
-            m.update(l, r);
+    // Draw at a steady rate: the levels arrive only 10 to 20 times a second.
+    // In silence the visualizer comes to rest and nothing is drawn until the
+    // next sound.
+    let sounding = use_memo(move || *state.connected.read() && (*vu_left.read() > 0 || *vu_right.read() > 0));
+    use_resource(move || {
+        let active = sounding();
+        let off = *visualizer_type.read() == VisualizerType::None;
+        async move {
+            let mut last = animation_frame().await;
+            let mut silent_ms = 0.0;
+            while !off && (active || silent_ms < COME_TO_REST_MS) {
+                let now = animation_frame().await;
+                let elapsed = now - last;
+                if elapsed < MIN_FRAME_MS {
+                    continue;
+                }
+                last = now;
+                silent_ms += elapsed;
+                let (left, right) = if active { (*vu_left.peek(), *vu_right.peek()) } else { (0, 0) };
+                if let Some(m) = meter.write().as_mut() {
+                    m.frame(left, right, elapsed);
+                }
+            }
         }
     });
 

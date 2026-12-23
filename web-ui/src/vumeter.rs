@@ -152,6 +152,15 @@ fn analog_angle(level: u8) -> f64 {
     ((vu_db - last_db) * 6.0 + last_deg).min(ANALOG_MAX_DEG)
 }
 
+/// The speeds and decays below are per step of this length.
+const STEP_MS: f64 = 50.0;
+
+/// Moves `value` towards `target`. `keep` is the share of the distance that is
+/// left afterwards.
+fn glide(value: f64, target: f64, keep: f64) -> f64 {
+    (value - target).mul_add(keep, target)
+}
+
 /// Particle: [`x_px`, `y_px`, `vx_px`, `vy_px`, life (0–1)]
 type Particle = [f64; 5];
 
@@ -160,11 +169,17 @@ pub struct VUMeter {
     ctx: CanvasRenderingContext2d,
     left: u8,
     right: u8,
+    /// Time since the last frame, in steps.
+    dt: f64,
+    /// Time since the last whole step, in steps.
+    step_time: f64,
     smoothed_left: f64,
     smoothed_right: f64,
     visualizer_type: VisualizerType,
     spectrum_bars_left: Vec<f64>,
     spectrum_bars_right: Vec<f64>,
+    /// Random height of each bar (0..1), new in every step
+    bar_noise: Vec<f64>,
     wave_points: Vec<f64>,       // left channel
     wave_points_right: Vec<f64>, // right channel
     wave_phase: f64,
@@ -209,6 +224,8 @@ impl VUMeter {
             ctx,
             left: 0,
             right: 0,
+            dt: 0.0,
+            step_time: 0.0,
             smoothed_left: 0.0,
             smoothed_right: 0.0,
             visualizer_type,
@@ -217,6 +234,7 @@ impl VUMeter {
             wave_points,
             wave_points_right: vec![0.0; wave_point_count],
             wave_phase: 0.0,
+            bar_noise: vec![0.5; circular_bar_count],
             circular_bars,
             lissajous_phase: 0.0,
             particles: Vec::new(),
@@ -260,37 +278,47 @@ impl VUMeter {
         }
     }
 
-    pub fn update(&mut self, left: u8, right: u8) {
+    /// Draws the next frame, `elapsed_ms` after the last one. The levels may
+    /// stay the same for several frames, they arrive less often.
+    pub fn frame(&mut self, left: u8, right: u8, elapsed_ms: f64) {
         self.sync_size();
         self.left = left;
         self.right = right;
-        let smoothing = 0.3;
-        self.smoothed_left = (f64::from(left) - self.smoothed_left).mul_add(smoothing, self.smoothed_left);
-        self.smoothed_right = (f64::from(right) - self.smoothed_right).mul_add(smoothing, self.smoothed_right);
+        // Don't jump ahead after a pause, like a tab in the background
+        self.dt = (elapsed_ms / STEP_MS).min(2.0);
+        self.step_time += self.dt;
+        let new_step = self.step_time >= 1.0;
+        if new_step {
+            self.step_time %= 1.0;
+            self.bar_noise.fill_with(js_sys::Math::random);
+        }
+        let keep = 0.7_f64.powf(self.dt);
+        self.smoothed_left = glide(self.smoothed_left, f64::from(left), keep);
+        self.smoothed_right = glide(self.smoothed_right, f64::from(right), keep);
 
         // Peak hold: snap up instantly, decay slowly
         if self.smoothed_left >= self.peak_left {
             self.peak_left = self.smoothed_left;
         } else {
-            self.peak_left = (self.peak_left - 0.7).max(0.0);
+            self.peak_left = 0.7f64.mul_add(-self.dt, self.peak_left).max(0.0);
         }
         if self.smoothed_right >= self.peak_right {
             self.peak_right = self.smoothed_right;
         } else {
-            self.peak_right = (self.peak_right - 0.7).max(0.0);
+            self.peak_right = 0.7f64.mul_add(-self.dt, self.peak_right).max(0.0);
         }
 
         match self.visualizer_type {
             VisualizerType::Spectrum => self.update_spectrum_bars(),
             VisualizerType::Wave => self.update_wave(),
-            VisualizerType::Mirror | VisualizerType::Tunnel => self.update_pulse_rings(),
+            VisualizerType::Mirror | VisualizerType::Tunnel => self.update_pulse_rings(new_step),
             VisualizerType::Starfield => self.update_starfield(),
             VisualizerType::Dna => self.update_dna(),
             VisualizerType::Plasma => self.update_plasma(),
             VisualizerType::Bounce => self.update_bounce(),
             VisualizerType::Circular => self.update_circular(),
             VisualizerType::Lissajous => self.update_lissajous(),
-            VisualizerType::Particles => self.update_particles(),
+            VisualizerType::Particles => self.update_particles(new_step),
             VisualizerType::Analog => self.update_analog(),
             _ => {}
         }
@@ -302,28 +330,29 @@ impl VUMeter {
         let base_left = self.smoothed_left;
         let base_right = self.smoothed_right;
         let bar_count = self.spectrum_bars_left.len();
+        let keep = (if base_left > 100.0 { 0.5_f64 } else { 0.65 }).powf(self.dt);
+        let peak_fall = 1.2 * self.dt;
 
         for i in 0..bar_count {
             let freq_factor = ((i as f64 / bar_count as f64) * 3.0).sin().abs().mul_add(0.4, 0.6);
-            let random_factor = js_sys::Math::random().mul_add(0.3, 0.7);
-            let decay_factor = if base_left > 100.0 { 0.5 } else { 0.65 };
+            let random_factor = self.bar_noise[i].mul_add(0.3, 0.7);
 
             let target_left = (base_left * freq_factor * random_factor).min(255.0);
             let target_right = (base_right * freq_factor * random_factor).min(255.0);
 
-            self.spectrum_bars_left[i] = self.spectrum_bars_left[i].mul_add(decay_factor, target_left * (1.0 - decay_factor));
-            self.spectrum_bars_right[i] = self.spectrum_bars_right[i].mul_add(decay_factor, target_right * (1.0 - decay_factor));
+            self.spectrum_bars_left[i] = glide(self.spectrum_bars_left[i], target_left, keep);
+            self.spectrum_bars_right[i] = glide(self.spectrum_bars_right[i], target_right, keep);
 
             // Peak hold per bar
             if self.spectrum_bars_left[i] >= self.spectrum_peaks_left[i] {
                 self.spectrum_peaks_left[i] = self.spectrum_bars_left[i];
             } else {
-                self.spectrum_peaks_left[i] = (self.spectrum_peaks_left[i] - 1.2).max(0.0);
+                self.spectrum_peaks_left[i] = (self.spectrum_peaks_left[i] - peak_fall).max(0.0);
             }
             if self.spectrum_bars_right[i] >= self.spectrum_peaks_right[i] {
                 self.spectrum_peaks_right[i] = self.spectrum_bars_right[i];
             } else {
-                self.spectrum_peaks_right[i] = (self.spectrum_peaks_right[i] - 1.2).max(0.0);
+                self.spectrum_peaks_right[i] = (self.spectrum_peaks_right[i] - peak_fall).max(0.0);
             }
         }
     }
@@ -331,7 +360,9 @@ impl VUMeter {
     fn update_wave(&mut self) {
         let avg_l = self.smoothed_left;
         let avg_r = self.smoothed_right;
-        self.wave_phase += (avg_l / 255.0).mul_add(0.5, 0.7);
+        self.wave_phase += (avg_l / 255.0).mul_add(0.5, 0.7) * self.dt;
+        let keep_l = (if avg_l > 50.0 { 0.25_f64 } else { 0.5 }).powf(self.dt);
+        let keep_r = (if avg_r > 50.0 { 0.25_f64 } else { 0.5 }).powf(self.dt);
 
         let point_count = self.wave_points.len();
         for i in 0..point_count {
@@ -344,8 +375,7 @@ impl VUMeter {
                 .mul_add(3.0, self.wave_phase)
                 .sin()
                 .mul_add(amp_l, noise_l);
-            let decay_l = if avg_l > 50.0 { 0.25 } else { 0.5 };
-            self.wave_points[i] = self.wave_points[i].mul_add(decay_l, target_l * (1.0 - decay_l));
+            self.wave_points[i] = glide(self.wave_points[i], target_l, keep_l);
 
             // Right channel: 5 cycles, desynchronised phase
             let amp_r = (avg_r / 255.0).max(0.05);
@@ -355,53 +385,53 @@ impl VUMeter {
                 .mul_add(0.71, t * std::f64::consts::TAU * 5.0)
                 .sin()
                 .mul_add(amp_r, noise_r);
-            let decay_r = if avg_r > 50.0 { 0.25 } else { 0.5 };
-            self.wave_points_right[i] = self.wave_points_right[i].mul_add(decay_r, target_r * (1.0 - decay_r));
+            self.wave_points_right[i] = glide(self.wave_points_right[i], target_r, keep_r);
         }
     }
 
     fn update_circular(&mut self) {
         let avg = f64::midpoint(self.smoothed_left, self.smoothed_right);
         let bar_count = self.circular_bars.len();
+        let keep = (if avg > 50.0 { 0.4_f64 } else { 0.65 }).powf(self.dt);
 
         for i in 0..bar_count {
             let t = i as f64 / bar_count as f64;
             let freq_factor = (self.wave_phase.mul_add(0.5, t * 4.0).sin() + 1.0) * 0.5;
-            let random_factor = js_sys::Math::random().mul_add(0.4, 0.6);
+            let random_factor = self.bar_noise[i].mul_add(0.4, 0.6);
             let target = (avg * freq_factor * random_factor).min(255.0);
 
-            let decay = if avg > 50.0 { 0.4 } else { 0.65 };
-            self.circular_bars[i] = self.circular_bars[i].mul_add(decay, target * (1.0 - decay));
+            self.circular_bars[i] = glide(self.circular_bars[i], target, keep);
         }
 
-        self.wave_phase += 0.4;
+        self.wave_phase += 0.4 * self.dt;
     }
 
     fn update_lissajous(&mut self) {
         // Slowly rotate the figure so it never looks static
-        self.lissajous_phase += 0.012;
+        self.lissajous_phase += 0.012 * self.dt;
         if self.lissajous_phase > std::f64::consts::TAU {
             self.lissajous_phase -= std::f64::consts::TAU;
         }
     }
 
-    fn update_pulse_rings(&mut self) {
+    fn update_pulse_rings(&mut self, new_step: bool) {
         let avg = f64::midpoint(self.smoothed_left, self.smoothed_right);
         let intensity = avg / 255.0;
 
-        // Spawn a ring every update; size and color reflect current volume
-        if intensity > 0.02 {
+        // Spawn a ring every step; size and color reflect current volume
+        if new_step && intensity > 0.02 {
             let hue = 220.0 - intensity * 220.0; // blue (quiet) → red (loud)
             self.pulse_rings.push([0.0, intensity.powf(0.6), hue]);
         }
 
         // Expand and fade each ring
+        let growth = 0.07 * self.dt;
         self.pulse_rings = self
             .pulse_rings
             .drain(..)
             .filter_map(|mut r| {
-                r[0] += 0.07;
-                r[1] -= 0.07;
+                r[0] += growth;
+                r[1] -= growth;
                 if r[1] > 0.01 {
                     Some(r)
                 } else {
@@ -433,8 +463,9 @@ impl VUMeter {
         }
 
         for star in &mut self.stars {
-            star[3] = star[2];
-            star[2] -= speed;
+            star[2] -= speed * self.dt;
+            // The trail is as long as the way of a whole step
+            star[3] = (star[2] + speed).min(1.0);
             if star[2] <= 0.01 {
                 star[0] = js_sys::Math::random().mul_add(2.0, -1.0);
                 star[1] = js_sys::Math::random().mul_add(2.0, -1.0);
@@ -446,12 +477,12 @@ impl VUMeter {
 
     fn update_dna(&mut self) {
         let avg = f64::midpoint(self.smoothed_left, self.smoothed_right);
-        self.wave_phase += (avg / 255.0).mul_add(0.08, 0.12);
+        self.wave_phase += (avg / 255.0).mul_add(0.08, 0.12) * self.dt;
     }
 
     fn update_plasma(&mut self) {
         let avg = f64::midpoint(self.smoothed_left, self.smoothed_right);
-        self.plasma_time += (avg / 255.0).mul_add(0.025, 0.025);
+        self.plasma_time += (avg / 255.0).mul_add(0.025, 0.025) * self.dt;
     }
 
     fn update_bounce(&mut self) {
@@ -472,7 +503,7 @@ impl VUMeter {
             }
         }
 
-        let speed_factor = 1.0 + intensity * 4.0;
+        let speed_factor = (1.0 + intensity * 4.0) * self.dt;
         for ball in &mut self.bounce_balls {
             ball[0] = ball[2].mul_add(speed_factor, ball[0]);
             ball[1] = ball[3].mul_add(speed_factor, ball[1]);
@@ -492,11 +523,11 @@ impl VUMeter {
                 ball[1] = 1.0;
                 ball[3] = -ball[3].abs();
             }
-            ball[4] = (ball[4] + 0.5 + intensity * 1.5) % 360.0;
+            ball[4] = (0.5 + intensity * 1.5).mul_add(self.dt, ball[4]) % 360.0;
         }
     }
 
-    fn update_particles(&mut self) {
+    fn update_particles(&mut self, new_step: bool) {
         let width = f64::from(self.canvas.width());
         let height = f64::from(self.canvas.height());
         let avg = f64::midpoint(self.smoothed_left, self.smoothed_right);
@@ -507,7 +538,11 @@ impl VUMeter {
         let aspect = height / width;
 
         // Spawn more particles when louder
-        let spawn = (intensity * 5.0) as usize + usize::from(intensity > 0.05);
+        let spawn = if new_step {
+            (intensity * 5.0) as usize + usize::from(intensity > 0.05)
+        } else {
+            0
+        };
         for _ in 0..spawn {
             let angle = js_sys::Math::random() * std::f64::consts::TAU;
             let speed = js_sys::Math::random().mul_add(4.0, 1.5) * intensity * (width * 0.012);
@@ -521,13 +556,14 @@ impl VUMeter {
         }
 
         // Advance and cull
+        let dt = self.dt;
         self.particles = self
             .particles
             .drain(..)
             .filter_map(|mut p| {
-                p[0] += p[2];
-                p[1] += p[3];
-                p[4] -= 0.03;
+                p[0] += p[2] * dt;
+                p[1] += p[3] * dt;
+                p[4] -= 0.03 * dt;
                 if p[4] > 0.0 && p[0] >= 0.0 && p[0] <= width && p[1] >= 0.0 && p[1] <= height {
                     Some(p)
                 } else {
@@ -543,11 +579,12 @@ impl VUMeter {
     }
 
     fn update_analog(&mut self) {
-        // Ballistic lag of a real VU needle: ~300 ms to settle at the 50 ms
-        // update rate, falling back a bit slower than it rises
+        // Ballistic lag of a real VU needle: ~300 ms to settle, falling back a
+        // bit slower than it rises
+        let dt = self.dt;
         let step = |needle: f64, target: f64| {
-            let k = if target > needle { 0.45 } else { 0.3 };
-            (target - needle).mul_add(k, needle)
+            let keep: f64 = if target > needle { 0.55 } else { 0.7 };
+            glide(needle, target, keep.powf(dt))
         };
         self.needle_left = step(self.needle_left, analog_angle(self.left));
         self.needle_right = step(self.needle_right, analog_angle(self.right));
@@ -1284,5 +1321,20 @@ impl VUMeter {
         let _ = ctx.arc_to(x, y + h, x, y, r);
         let _ = ctx.arc_to(x, y, x + w, y, r);
         ctx.close_path();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glide;
+
+    #[test]
+    fn glide_does_not_depend_on_the_frame_rate() {
+        let keep = 0.3_f64;
+        let one_step = glide(10.0, 200.0, keep);
+        let half = keep.powf(0.5);
+        let two_half_steps = glide(glide(10.0, 200.0, half), 200.0, half);
+        assert!((one_step - 143.0).abs() < 1e-9);
+        assert!((one_step - two_half_steps).abs() < 1e-9);
     }
 }
