@@ -170,6 +170,10 @@ Key points:
 - **`AudioOutput`** (`playback/src/rsp/audio_output.rs`) is the single output
   path for every platform and both local + multiroom-sink playback. The name
   `alsa_output.rs` was retired in 2026-07 — it is pure cpal.
+- **VU meter** (`playback/src/rsp/vumeter.rs`) measures the peaks before the
+  ring buffer, one level per 50 ms of audio. A thread per output holds each
+  level back until its audio is heard, so the visualizations match the sound
+  with any buffer size.
 - **Source resolution** (`audio_source.rs`): local paths against the music
   dirs; APE and SACD-ISO virtual tracks (`…#SACD_<n>`) via the custom readers
   in the metadata crate; cue sheet tracks (`…#CUE_<nn>`, see below) via

@@ -27,7 +27,7 @@ use std::sync::Arc;
 use symphonia::core::audio::{AudioSpec, GenericAudioBufferRef};
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::rsp::tee::MonoClock;
 
@@ -77,7 +77,7 @@ fn pcm_sample_format(device: &cpal::Device, default: cpal::SampleFormat) -> cpal
         .unwrap_or(default)
 }
 use crate::rsp::dsd::DsdU32;
-use crate::rsp::vumeter::{VUMeter, cubic_gain};
+use crate::rsp::vumeter::{RunningMeter, VUMeter, cubic_gain};
 use dsp::DspHandle;
 use dsp::Equalizer;
 
@@ -113,7 +113,7 @@ trait AudioWriter: Send {
         &mut self,
         decoded: GenericAudioBufferRef<'_>,
         dsp: &mut Option<DspState>,
-        vu_meter: &mut Option<VUMeter>,
+        vu_meter: &mut Option<RunningMeter>,
         error_count: &AtomicU32,
     ) -> Result<()>;
 }
@@ -138,7 +138,7 @@ where
         &mut self,
         decoded: GenericAudioBufferRef<'_>,
         dsp: &mut Option<DspState>,
-        vu_meter: &mut Option<VUMeter>,
+        vu_meter: &mut Option<RunningMeter>,
         error_count: &AtomicU32,
     ) -> Result<()> {
         let needs_channel_map = self.source_channels != self.output_channels;
@@ -169,12 +169,12 @@ where
         }
 
         // VU metering — reads pre-ring-buffer samples; the meter itself
-        // applies the software gain factor when software volume is active.
+        // applies the volume and waits until the samples are heard.
         if let Some(vu) = vu_meter {
             if needs_channel_map {
-                vu.update_peaks(self.output_channels, &self.channel_buf);
+                vu.measure(self.output_channels, &self.channel_buf);
             } else {
-                vu.update_peaks(self.output_channels, &self.samples);
+                vu.measure(self.output_channels, &self.samples);
             }
         }
 
@@ -196,7 +196,7 @@ impl AudioWriter for DsdWriter {
         &mut self,
         decoded: GenericAudioBufferRef<'_>,
         _dsp: &mut Option<DspState>,
-        _vu_meter: &mut Option<VUMeter>,
+        _vu_meter: &mut Option<RunningMeter>,
         error_count: &AtomicU32,
     ) -> Result<()> {
         // DSD — copy straight to ring buffer, no DSP or VU conversion.
@@ -234,7 +234,7 @@ where
         &mut self,
         decoded: GenericAudioBufferRef<'_>,
         dsp: &mut Option<DspState>,
-        vu_meter: &mut Option<VUMeter>,
+        vu_meter: &mut Option<RunningMeter>,
         error_count: &AtomicU32,
     ) -> Result<()> {
         let samples_needed = decoded.frames() * self.channels;
@@ -288,7 +288,7 @@ where
 
         // VU metering.
         if let Some(vu) = vu_meter {
-            vu.update_peaks(self.output_channels, &self.interleaved_f32);
+            vu.measure(self.output_channels, &self.interleaved_f32);
         }
 
         // Convert to the device sample type only once, at the very end.
@@ -322,7 +322,7 @@ pub struct AudioOutput {
     /// DSP processing state — `None` when DSP is disabled or format is DSD.
     dsp: Option<DspState>,
     /// VU meter — `None` when VU metering is disabled.
-    vu_meter: Option<VUMeter>,
+    vu_meter: Option<RunningMeter>,
     /// Device buffer latency (µs) reported by the driver at the last output
     /// callback, and the `MonoClock` time it was measured — together with
     /// the ring fill this yields the playback position for multiroom sync.
@@ -792,7 +792,7 @@ impl AudioOutput {
             error_count,
             ring_fill,
             dsp,
-            vu_meter,
+            vu_meter: vu_meter.map(|vu| vu.start(output_rate)),
             device_latency_micros,
             latency_measured_at_micros,
             callback_samples_max,
@@ -874,14 +874,15 @@ impl AudioOutput {
             dsp.equalizer = new_eq;
         }
 
-        // Delegate writing to the format-specific writer.
-        self.writer.write(decoded, &mut self.dsp, &mut self.vu_meter, &self.error_count)?;
-
+        // The period last taken from the ring is in neither the ring backlog
+        // nor the device latency, which was measured before it was added.
+        let lag = self.playback_lag_micros() + self.device_period_micros().unwrap_or(0);
         if let Some(vu) = &mut self.vu_meter {
-            vu.maybe_send_event();
+            vu.set_audible_at(Instant::now() + Duration::from_micros(lag));
         }
 
-        Ok(())
+        // Delegate writing to the format-specific writer.
+        self.writer.write(decoded, &mut self.dsp, &mut self.vu_meter, &self.error_count)
     }
 
     /// Stop the stream immediately, discarding anything still queued in the
