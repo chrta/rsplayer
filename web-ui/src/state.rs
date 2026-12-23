@@ -215,7 +215,11 @@ impl AppState {
                     self.stream_image.set(own.clone());
                 }
                 let fallback = if self.playback_source.peek().is_radio() { self.stream_image.peek().clone() } else { None };
-                *self.album_image.write() = own.or(fallback);
+                // The same track is sent again when it is liked, for example. Keep
+                // the image that was found online for it.
+                let same_track = self.current_song.peek().as_ref().is_some_and(|cur| track_key(cur) == track_key(&song));
+                let shown = if same_track { self.album_image.peek().clone() } else { None };
+                self.album_image.set(own.or(shown).or(fallback));
                 *self.current_song.write() = Some(song);
             }
             StateChangeEvent::SongTimeEvent(st) => {
@@ -382,6 +386,11 @@ impl AppState {
 
 fn page_hidden() -> bool {
     web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden())
+}
+
+/// Identifies a track: on the radio the file stays the same for all of them.
+pub fn track_key(song: &Song) -> (String, Option<String>, Option<String>) {
+    (song.file.clone(), song.artist.clone(), song.title.clone())
 }
 
 /// The image a song brings itself: local artwork or one sent with it (radio

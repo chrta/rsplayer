@@ -297,8 +297,12 @@ fn App() -> Element {
     // Android). Local artwork is shown either way.
     // Uses use_context (same pattern as child components) to get a stable signal reference.
     let app_state_ctx = use_context::<AppState>();
+    // Changes with the track only, so a song that is sent again (when it is
+    // liked, for example) is not looked up again.
+    let track = use_memo(move || app_state_ctx.current_song.read().as_ref().map(state::track_key));
     use_effect(move || {
-        let song = app_state_ctx.current_song.read().clone();
+        let looked_up = track();
+        let song = app_state_ctx.current_song.peek().clone();
         let online_covers = *app_state_ctx.show_bg_image.read();
         let mut album_image = app_state_ctx.album_image;
         if let Some(ref s) = song {
@@ -310,10 +314,8 @@ fn App() -> Element {
                 spawn_local(async move {
                     let cover = page::player::fetch_album_cover(&s, is_radio).await;
                     // Radio titles change often; drop a reply that arrives after the song changed.
-                    let still_current = app_state_ctx.current_song.peek().as_ref().is_some_and(|cur| {
-                        cur.file == s.file && cur.artist == s.artist && cur.title == s.title
-                    });
-                    if still_current && cover.is_some() {
+                    let current = app_state_ctx.current_song.peek().as_ref().map(state::track_key);
+                    if current == looked_up && cover.is_some() {
                         album_image.set(cover);
                     }
                 });
