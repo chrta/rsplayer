@@ -138,12 +138,11 @@ impl AlsaPcmCard {
 const ALSA_MIXER_STEP: u8 = 1;
 
 impl AlsaMixer {
-    pub fn new(card_idx: i32, mixer: Option<CardMixer>) -> Box<Self> {
-        let m = mixer.unwrap_or_default();
+    pub fn new(card_idx: i32, mixer: &CardMixer) -> Box<Self> {
         Box::new(AlsaMixer {
             card_name: format!("hw:{card_idx}"),
-            mixer_idx: m.index,
-            mixer_name: m.name,
+            mixer_idx: mixer.index,
+            mixer_name: mixer.name.clone(),
         })
     }
 }

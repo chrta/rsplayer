@@ -121,8 +121,7 @@ impl PlatformProfile {
             // Headless Linux (deb/rpm systemd service, no user PipeWire
             // session): keep the empty device name, which resolves to the
             // cpal/ALSA default output. Software gain instead of an ALSA
-            // mixer — guessing a mixer is unreliable and a mixerless
-            // `AlsaMixer` silently does nothing.
+            // mixer: no card is selected yet that the mixer could belong to.
             volume.ctrl_device = VolumeCrtlType::Software;
             volume.saved_volume = Some(DEFAULT_SOFTWARE_VOLUME);
         } else {

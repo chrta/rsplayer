@@ -649,8 +649,6 @@ pub struct VolumeControlSettings {
     pub ctrl_device: VolumeCrtlType,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alsa_mixer_name: Option<String>,
-    #[serde(skip)]
-    pub alsa_mixer: Option<CardMixer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_volume: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

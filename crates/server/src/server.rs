@@ -276,14 +276,6 @@ async fn get_settings(State(state): State<AppState>, Query(query): Query<HashMap
 
     #[cfg(feature = "alsa")]
     {
-        if let Some(mixer_name) = &settings.volume_ctrl_settings.alsa_mixer_name {
-            for card in &cards {
-                if let Some(mixer) = card.mixers.iter().find(|m| &m.name == mixer_name) {
-                    settings.volume_ctrl_settings.alsa_mixer = Some(mixer.clone());
-                    break;
-                }
-            }
-        }
         settings.alsa_settings.available_audio_cards = cards;
         settings.available_volume_control_types = vec![
             api_models::common::VolumeCrtlType::Off,
