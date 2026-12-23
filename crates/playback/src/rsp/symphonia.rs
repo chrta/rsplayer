@@ -102,6 +102,7 @@ pub fn play_file(
     };
 
     let mut radio_meta: Option<RadioMeta> = None;
+    let mut source_len: Option<u64> = None;
 
     // Cue sheet tracks ("album.cue#CUE_03"): a window onto the album file.
     // `Some(len)` (track length, `None` = to the end of the file) also means
@@ -144,6 +145,7 @@ pub fn play_file(
         };
         radio_meta = rm;
         is_seekable = source.is_seekable();
+        source_len = source.byte_len();
 
         // Genuine ICY radio only: the station name replaces the (empty)
         // queue entry. Podcast episodes and direct links keep their queue
@@ -177,6 +179,11 @@ pub fn play_file(
             .map_err(|_| format_err!("Media source probe failed"))?
     };
 
+    let pictures_len: usize = reader
+        .metadata()
+        .current()
+        .map_or(0, |rev| rev.media.visuals.iter().map(|picture| picture.data.len()).sum());
+
     let tracks = reader.tracks();
     let Some(track) = first_supported_track(tracks) else {
         return Err(format_err!("Invalid track"));
@@ -202,17 +209,25 @@ pub fn play_file(
     };
 
     let mut rate = audio_params.sample_rate;
-    let mut bps = audio_params.bits_per_sample;
     let mut chan_num = audio_params.channels.as_ref().map(Channels::count);
+    let mut bitrate = source_len.and_then(|len| {
+        let duration = if dur.as_secs() == 0 {
+            total_time.as_secs_f64()
+        } else {
+            dur.as_secs_f64()
+        };
+        average_bitrate(len.saturating_sub(pictures_len as u64), duration)
+    });
     if let Some(radio_meta) = &radio_meta {
-        rate = radio_meta.samplerate;
-        chan_num = radio_meta.channels;
-        bps = radio_meta.bitrate;
+        rate = rate.or(radio_meta.samplerate);
+        chan_num = chan_num.or(radio_meta.channels);
+        bitrate = radio_meta.bitrate;
     }
     let codec_registry = build_codec_registry();
     let cd = codec_registry.get_audio_decoder(audio_params.codec);
     if let Err(e) = context.changes_tx.send(StateChangeEvent::PlayerInfoEvent(PlayerInfo {
-        audio_format_bit: bps,
+        audio_format_bit: audio_params.bits_per_sample,
+        audio_format_bitrate: bitrate,
         audio_format_channels: chan_num,
         audio_format_rate: rate,
         codec: cd.map(|c| c.codec.info.short_name.to_uppercase()),
@@ -468,6 +483,13 @@ pub fn play_file(
     loop_result
 }
 
+/// The average bitrate in kbit/s of `len` bytes of audio that play for
+/// `duration` seconds, `None` when either is unknown.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+fn average_bitrate(len: u64, duration: f64) -> Option<u32> {
+    (len > 0 && duration > 0.0).then(|| (len as f64 * 8.0 / 1000.0 / duration).round() as u32)
+}
+
 fn first_supported_track(tracks: &[Track]) -> Option<&Track> {
     tracks.iter().find(|t| {
         matches!(
@@ -475,4 +497,16 @@ fn first_supported_track(tracks: &[Track]) -> Option<&Track> {
             Some(CodecParameters::Audio(p)) if p.codec != CODEC_ID_NULL_AUDIO
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::average_bitrate;
+
+    #[test]
+    fn average_bitrate_needs_length_and_duration() {
+        assert_eq!(average_bitrate(4_395_000, 274.6), Some(128));
+        assert_eq!(average_bitrate(0, 274.6), None);
+        assert_eq!(average_bitrate(4_395_000, 0.0), None);
+    }
 }

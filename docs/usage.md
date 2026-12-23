@@ -44,7 +44,7 @@ The top section displays information about the currently playing track:
 - **Artist** - Artist name (clickable to filter by artist)
 - **Album** - Album name (clickable to search in library)
 - **Genre** and **Date** - Additional metadata
-- **Audio format** - Codec, bit depth, and sample rate (e.g., "FLAC - 24 / 96000 Hz")
+- **Audio format** - Codec, bit depth, and sample rate (e.g., "FLAC - 24 bit / 96000 Hz"). Lossy formats such as MP3 have no bit depth and show their average bitrate instead (e.g., "MP3 - 320 kbps / 44100 Hz")
 - **Loudness** - LUFS value and normalization gain (when enabled)
 
 ### Playback Controls

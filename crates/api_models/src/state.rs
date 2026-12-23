@@ -41,6 +41,10 @@ pub struct PlayerInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_format_bit: Option<u32>,
 
+    /// Bitrate in kbit/s: the average of a file, or what a radio station states.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_format_bitrate: Option<u32>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_format_channels: Option<usize>,
 

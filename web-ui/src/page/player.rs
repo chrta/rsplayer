@@ -396,6 +396,21 @@ fn SourceBanner(ws: Signal<Option<WebSocket>>, source: PlaybackSource) -> Elemen
 
 // ─── Track Info ──────────────────────────────────────────────────────────────
 
+/// Codec, bit depth and sample rate, for example "FLAC - 16 bit / 44100 Hz".
+/// Lossy codecs have no bit depth and show their bitrate. Unknown values are
+/// left out.
+fn format_info(info: &PlayerInfo) -> String {
+    let quality = info
+        .audio_format_bit
+        .map(|bits| format!("{bits} bit"))
+        .or_else(|| info.audio_format_bitrate.map(|bitrate| format!("{bitrate} kbps")));
+    let rate = info.audio_format_rate.map(|rate| format!("{rate} Hz"));
+    let format: Vec<String> = quality.into_iter().chain(rate).collect();
+    let format = (!format.is_empty()).then(|| format.join(" / "));
+    let parts: Vec<String> = info.codec.clone().into_iter().chain(format).collect();
+    parts.join(" - ")
+}
+
 #[component]
 fn TrackInfo(song: Option<Song>, player_info: Option<PlayerInfo>) -> Element {
     let CurrentPath(path) = use_context::<CurrentPath>();
@@ -419,17 +434,7 @@ fn TrackInfo(song: Option<Song>, player_info: Option<PlayerInfo>) -> Element {
                 20..=31 => "text-3xl",
                 _ => "text-2xl",
             };
-            let codec_info = player_info.as_ref().map_or_else(
-                || "No file playing".to_string(),
-                |pi| {
-                    format!(
-                        "{} - {} / {} Hz",
-                        pi.codec.as_deref().unwrap_or(""),
-                        pi.audio_format_bit.unwrap_or(0),
-                        pi.audio_format_rate.unwrap_or(0),
-                    )
-                },
-            );
+            let codec_info = player_info.as_ref().map_or_else(|| "No file playing".to_string(), format_info);
             let loudness = player_info
                 .as_ref()
                 .and_then(|pi| match (pi.track_loudness_lufs, pi.normalization_gain_db) {
@@ -1171,4 +1176,28 @@ fn LyricsModal(
 
 pub fn format_time(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_info;
+    use api_models::state::PlayerInfo;
+
+    #[test]
+    fn format_info_leaves_out_unknown_values() {
+        let info = |codec: &str, bits, bitrate, rate| {
+            format_info(&PlayerInfo {
+                codec: Some(codec.to_string()),
+                audio_format_bit: bits,
+                audio_format_bitrate: bitrate,
+                audio_format_rate: rate,
+                ..PlayerInfo::default()
+            })
+        };
+        assert_eq!(info("FLAC", Some(16), Some(1044), Some(44100)), "FLAC - 16 bit / 44100 Hz");
+        assert_eq!(info("MP3", None, Some(128), Some(44100)), "MP3 - 128 kbps / 44100 Hz");
+        assert_eq!(info("MP3", None, None, Some(44100)), "MP3 - 44100 Hz");
+        assert_eq!(info("MP3", None, None, None), "MP3");
+        assert_eq!(format_info(&PlayerInfo::default()), "");
+    }
 }

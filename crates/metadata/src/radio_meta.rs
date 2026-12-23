@@ -23,6 +23,7 @@ pub struct RadioMeta {
     pub image_url: Option<String>,
     pub samplerate: Option<u32>,
     pub channels: Option<usize>,
+    /// In kbit/s.
     pub bitrate: Option<u32>,
     /// Current track from the station's metadata service (`QuantumCast`, Radiosphere).
     pub now_playing: Option<NowPlaying>,
@@ -66,7 +67,7 @@ pub fn get_external_radio_meta(agent: &ureq::Agent, resp: &ureq::http::Response<
         image_url: None,
         samplerate: None,
         channels: None,
-        bitrate: None,
+        bitrate: header_str("icy-br").and_then(|v| v.split(',').next()?.trim().parse().ok()),
         now_playing: None,
         now_playing_url: None,
     };
