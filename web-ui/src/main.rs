@@ -306,11 +306,13 @@ fn App() -> Element {
         let online_covers = *app_state_ctx.show_bg_image.read();
         let mut album_image = app_state_ctx.album_image;
         if let Some(ref s) = song {
-            // Look up songs without an image of their own. A radio track may
-            // already show the station's image as a fallback; keep it on a miss.
-            if online_covers && state::song_own_image(s).is_none() {
+            // Look up songs without an image of their own, unless the album's
+            // cover is already there. A radio track may already show the
+            // station's image as a fallback; keep it on a miss.
+            let is_radio = matches!(*app_state_ctx.playback_source.peek(), PlaybackSource::Radio(_));
+            let missing = is_radio || album_image.peek().is_none();
+            if online_covers && missing && state::song_own_image(s).is_none() {
                 let s = s.clone();
-                let is_radio = matches!(*app_state_ctx.playback_source.peek(), PlaybackSource::Radio(_));
                 spawn_local(async move {
                     let cover = page::player::fetch_album_cover(&s, is_radio).await;
                     // Radio titles change often; drop a reply that arrives after the song changed.

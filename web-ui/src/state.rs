@@ -215,10 +215,15 @@ impl AppState {
                     self.stream_image.set(own.clone());
                 }
                 let fallback = if self.playback_source.peek().is_radio() { self.stream_image.peek().clone() } else { None };
-                // The same track is sent again when it is liked, for example. Keep
-                // the image that was found online for it.
-                let same_track = self.current_song.peek().as_ref().is_some_and(|cur| track_key(cur) == track_key(&song));
-                let shown = if same_track { self.album_image.peek().clone() } else { None };
+                // Keep the image that was found online for the album. The same
+                // track is also sent again, when it is liked, for example.
+                let is_radio = self.playback_source.peek().is_radio();
+                let keep = self
+                    .current_song
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|cur| same_cover(cur, &song, is_radio));
+                let shown = if keep { self.album_image.peek().clone() } else { None };
                 self.album_image.set(own.or(shown).or(fallback));
                 *self.current_song.write() = Some(song);
             }
@@ -393,6 +398,15 @@ pub fn track_key(song: &Song) -> (String, Option<String>, Option<String>) {
     (song.file.clone(), song.artist.clone(), song.title.clone())
 }
 
+/// Whether the online search finds the same cover for both songs. It looks for
+/// the album, but for the track on the radio, where `album` is the station's
+/// description, and for web links.
+fn same_cover(a: &Song, b: &Song, is_radio: bool) -> bool {
+    let by_track = is_radio || a.file.starts_with("http") || b.file.starts_with("http");
+    let same_album = a.album.is_some() && a.album == b.album && a.artist == b.artist;
+    track_key(a) == track_key(b) || (!by_track && same_album)
+}
+
 /// The image a song brings itself: local artwork or one sent with it (radio
 /// track art, a receiver plugin's cover). `None` means it is worth looking up online.
 pub fn song_own_image(song: &Song) -> Option<String> {
@@ -400,4 +414,40 @@ pub fn song_own_image(song: &Song) -> Option<String> {
         .as_ref()
         .map(|id| format!("/artwork/{id}"))
         .or_else(|| song.image_url.clone().filter(|u| !u.trim().is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_cover;
+    use api_models::player::Song;
+
+    fn song(file: &str, artist: &str, album: Option<&str>, title: &str) -> Song {
+        Song {
+            file: file.to_string(),
+            artist: Some(artist.to_string()),
+            album: album.map(ToString::to_string),
+            title: Some(title.to_string()),
+            ..Song::default()
+        }
+    }
+
+    #[test]
+    fn songs_of_an_album_share_the_cover() {
+        let first = song("a/1.ogg", "Artist", Some("Album"), "One");
+        assert!(same_cover(&first, &song("a/2.ogg", "Artist", Some("Album"), "Two"), false));
+        assert!(!same_cover(&first, &song("b/1.ogg", "Artist", Some("Other"), "One"), false));
+        assert!(!same_cover(&first, &song("c/1.ogg", "Someone", Some("Album"), "One"), false));
+
+        let no_album = song("d/1.ogg", "Artist", None, "One");
+        assert!(same_cover(&no_album, &no_album, false));
+        assert!(!same_cover(&no_album, &song("d/2.ogg", "Artist", None, "Two"), false));
+    }
+
+    #[test]
+    fn radio_tracks_have_their_own_covers() {
+        let first = song("station", "Artist", Some("Description"), "One");
+        let second = song("station", "Artist", Some("Description"), "Two");
+        assert!(same_cover(&first, &first, true));
+        assert!(!same_cover(&first, &second, true));
+    }
 }
